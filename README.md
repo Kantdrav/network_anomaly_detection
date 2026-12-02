@@ -1,11 +1,12 @@
 # NetSentry
 
-NetSentry is a small defensive network-monitoring project with two features:
+NetSentry is a small defensive network-monitoring project with three features:
 
 1. **Traffic anomaly detection:** upload flow-level CSV data and use Isolation Forest to flag unusual rows.
 2. **Software inventory advisories:** upload an authorized software inventory and check package versions against the public OSV vulnerability service.
+3. **Device safety guide:** follow official Android or Apple checks if you are concerned about a device.
 
-The inventory check is based on software package metadata, not on a phone number. Optional contact fields are ignored and are never submitted to OSV. This does not scan devices or establish that a device is safe; verify findings with the advisory publisher and your organization's patch process.
+The inventory check is based on software package metadata, not on a phone number. Optional contact fields are ignored and are never submitted to OSV. The guide is informational: NetSentry does not inspect devices, verify infections, or collect phone numbers. An anomaly flag or advisory is not proof that a device is unsafe; verify findings with the advisory publisher and your organization's patch process.
 
 ## Run locally
 
@@ -45,6 +46,15 @@ device-001,npm,example-package,1.2.3,+15551234567
 `asset_id`, `ecosystem`, `package_name`, and `package_version` are required. The contact number is optional and ignored by the application. OSV queries only package ecosystem/name/version. The inventory feature is intended for package/dependency advisories; it does not identify OS-level or handset vulnerabilities from a phone number.
 
 Each package version is checked against the public [OSV API](https://osv.dev/). Temporary request failures are retried, and final lookup failures are reported rather than treated as clean results. Findings include the severity information OSV provides and a link to the OSV advisory. Do not upload inventory you are not authorized to process. The application does not retain uploaded files after the local session ends, but the package coordinates sent to OSV leave your machine.
+
+## Device safety guide
+
+The **Device safety guide** tab provides manual checks for Android and iPhone/iPad using official platform guidance:
+
+- Android: [Google Play Protect](https://support.google.com/android/answer/2812853?hl=en)
+- iPhone/iPad: [Update iOS](https://support.apple.com/guide/iphone/update-ios-iph3e504502/ios) and [review configuration profiles](https://support.apple.com/guide/personal-safety/review-and-delete-configuration-profiles-ips327569a75/web)
+
+A phone number cannot reliably establish whether a device has botnet malware. The guide does not collect or look up phone numbers, scan a device, or guarantee that it is clean. Battery drain, data use, and slow performance by themselves are not proof of infection.
 
 ## Tests
 

@@ -683,15 +683,80 @@ def render_vulnerability_inventory() -> None:
     )
 
 
+def render_device_safety_guide() -> None:
+    st.subheader("Device botnet safety guide")
+    st.write(
+        "A phone number cannot determine whether a device is infected. This separate "
+        "guide gives you safe, official checks to run directly on your device."
+    )
+    st.warning(
+        "NetSentry does not scan your device or collect your phone number. These steps "
+        "can help you investigate, but they cannot prove that a device is clean."
+    )
+
+    device_type = st.radio(
+        "Choose your device",
+        ["Android", "iPhone or iPad"],
+        horizontal=True,
+    )
+    if device_type == "Android":
+        st.markdown(
+            "1. Open **Google Play Store → profile icon → Play Protect → Scan**.\n"
+            "2. In Play Protect settings, make sure app scanning is enabled and follow "
+            "any warnings it gives you.\n"
+            "3. Install available Android security updates from your device settings."
+        )
+        st.link_button(
+            "Google's official Play Protect guide",
+            "https://support.google.com/android/answer/2812853?hl=en",
+        )
+    else:
+        st.markdown(
+            "1. Open **Settings → General → Software Update** and install available "
+            "iOS/iPadOS updates.\n"
+            "2. Review **Settings → General → VPN & Device Management** for profiles "
+            "you do not recognize. Work or school devices may be managed; ask the "
+            "administrator before removing a profile."
+        )
+        link_columns = st.columns(2)
+        link_columns[0].link_button(
+            "Apple's update guide",
+            "https://support.apple.com/guide/iphone/update-ios-iph3e504502/ios",
+        )
+        link_columns[1].link_button(
+            "Apple's profile review guide",
+            "https://support.apple.com/guide/personal-safety/review-and-delete-configuration-profiles-ips327569a75/web",
+        )
+
+    st.subheader("If you still suspect a problem")
+    st.markdown(
+        "- Remove apps you do not recognize, unless the device is managed by work or school.\n"
+        "- Contact your mobile carrier or the device maker through its official website "
+        "or support app if you received a botnet or malware warning.\n"
+        "- If you suspect an account was accessed, change its password from a trusted "
+        "device and enable multi-factor authentication."
+    )
+    st.caption(
+        "Battery drain, data use, or slow performance alone do not prove malware. "
+        "Avoid websites that promise to diagnose an infection from your phone number."
+    )
+
+
 def main() -> None:
     st.set_page_config(page_title="NetSentry", page_icon="📡", layout="wide")
     st.title("NetSentry")
-    st.caption("Network flow anomaly detection and mobile software inventory advisories")
-    traffic_tab, inventory_tab = st.tabs(["Traffic monitor", "Software inventory"])
+    st.caption(
+        "Network flow anomaly detection, software advisories, and device safety guidance"
+    )
+    traffic_tab, inventory_tab, safety_tab = st.tabs(
+        ["Traffic monitor", "Software inventory", "Device safety guide"]
+    )
     with traffic_tab:
         render_traffic_monitor()
     with inventory_tab:
         render_vulnerability_inventory()
+    with safety_tab:
+        render_device_safety_guide()
 
 
 if __name__ == "__main__":
