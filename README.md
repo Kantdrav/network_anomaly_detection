@@ -1,10 +1,11 @@
 # NetSentry
 
-NetSentry is a small defensive network-monitoring project with three features:
+NetSentry is a small defensive network-monitoring project with four features:
 
 1. **Traffic anomaly detection:** upload flow-level CSV data and use Isolation Forest to flag unusual rows.
 2. **Software inventory advisories:** upload an authorized software inventory and check package versions against the public OSV vulnerability service.
 3. **Device safety guide:** follow official Android or Apple checks if you are concerned about a device.
+4. **Local PCAP triage:** review captured flow destinations and DNS queries without sending capture data to an external service.
 
 The inventory check is based on software package metadata, not on a phone number. Optional contact fields are ignored and are never submitted to OSV. The guide is informational: NetSentry does not inspect devices, verify infections, or collect phone numbers. An anomaly flag or advisory is not proof that a device is unsafe; verify findings with the advisory publisher and your organization's patch process.
 
@@ -33,6 +34,8 @@ The PCAP converter currently processes up to 250,000 packets per upload and spli
 The app shows the number of input rows, varying numeric features, and labeled rows before analysis. It selects numeric columns and excludes the optional label column from model input. Keep identifiers and labels out of the selected feature set. When a label column is selected, choose all values that mean benign traffic to calculate accuracy, precision, recall, F1, and a confusion matrix. Every other non-empty label is treated as an attack. These metrics describe the uploaded sample, not performance on future traffic; for a meaningful evaluation, validate on separate labeled traffic. Isolation Forest is an unsupervised baseline: flagged rows need administrator review and are not proof of malicious activity.
 
 For large files, prepare a smaller sample before uploading. Uploaded files are processed by the local Streamlit app.
+
+The **PCAP triage** tab summarizes flow destinations and visible DNS query names, and highlights long, high-entropy DNS labels as clues for manual review. This is a simple local heuristic, not a malware verdict or a known-botnet lookup. DNS names can reveal browsing activity. DNS-over-HTTPS/TLS may hide query names, and a source IP may not identify a device when the capture is outside your local network or behind NAT.
 
 ## Software inventory format
 

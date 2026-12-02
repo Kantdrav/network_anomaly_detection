@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from io import BytesIO
+from math import log2
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +13,7 @@ import pandas as pd
 import requests
 import streamlit as st
 from scapy.error import Scapy_Exception
+from scapy.layers.dns import DNS, DNSQR
 from scapy.layers.dot11 import Dot11, RadioTap
 from scapy.layers.inet import IP, TCP, UDP
 from scapy.layers.inet6 import IPv6
@@ -42,6 +45,7 @@ INVENTORY_COLUMNS = {
 MAX_PCAP_PACKETS = 250_000
 FLOW_IDLE_TIMEOUT_SECONDS = 60
 RAW_IP_LINK_TYPES = {12, 101, 228, 229}
+DNS_TRIAGE_COLUMNS = ["Source IP", "DNS query", "Query count", "Review clue"]
 SAMPLE_FLOW_CSV = """Flow Duration,Total Fwd Packets,Total Backward Packets,Total Length of Fwd Packets,Total Length of Bwd Packets,Flow Bytes/s,Flow Packets/s,Label
 420000,5,4,840,620,3476.19,21.43,BENIGN
 810000,7,5,1010,720,2135.80,14.81,BENIGN
@@ -212,6 +216,103 @@ def pcap_to_flows(capture: bytes) -> pd.DataFrame:
         rows.append(row)
 
     return pd.DataFrame(rows)
+
+
+def dns_review_clue(query_name: str) -> str:
+    """Flag long, high-entropy DNS labels as clues for manual review."""
+    for label in query_name.split("."):
+        if len(label) < 20:
+            continue
+        frequencies = Counter(label).values()
+        entropy = -sum(
+            (count / len(label)) * log2(count / len(label))
+            for count in frequencies
+        )
+        if entropy >= 3.5:
+            return "Long, high-entropy label; review"
+    return ""
+
+
+def pcap_dns_query_summary(capture: bytes) -> pd.DataFrame:
+    """Summarize DNS query names and source IPs without sending capture data externally."""
+    query_counts: Counter[tuple[str, str]] = Counter()
+    packet_count = 0
+
+    try:
+        with PcapReader(BytesIO(capture)) as reader:
+            linktype = getattr(reader, "linktype", None)
+            for packet in reader:
+                packet_count += 1
+                if packet_count > MAX_PCAP_PACKETS:
+                    raise ValueError(
+                        f"Capture exceeds the {MAX_PCAP_PACKETS:,}-packet processing limit. "
+                        "Trim the capture or use a smaller sample."
+                    )
+
+                decoded_packet = packet
+                if IP not in decoded_packet and IPv6 not in decoded_packet:
+                    packet_bytes = bytes(packet)
+                    if linktype == 127 or (
+                        isinstance(packet, Raw) and packet_bytes[:2] == b"\x00\x00"
+                    ):
+                        decoded_packet = RadioTap(packet_bytes)
+                    elif linktype == 105 and isinstance(packet, Raw):
+                        decoded_packet = Dot11(packet_bytes)
+                    elif linktype == 9 and isinstance(packet, Raw):
+                        decoded_packet = PPP(packet_bytes)
+                    elif (
+                        linktype in RAW_IP_LINK_TYPES or isinstance(packet, Raw)
+                    ) and packet_bytes:
+                        ip_version = packet_bytes[0] >> 4
+                        if ip_version == 4:
+                            decoded_packet = IP(packet_bytes)
+                        elif ip_version == 6:
+                            decoded_packet = IPv6(packet_bytes)
+
+                if DNS not in decoded_packet or int(decoded_packet[DNS].qr) != 0:
+                    continue
+                if IP in decoded_packet:
+                    source_ip = str(decoded_packet[IP].src)
+                elif IPv6 in decoded_packet:
+                    source_ip = str(decoded_packet[IPv6].src)
+                else:
+                    continue
+
+                questions = decoded_packet[DNS].qd
+                if questions is None:
+                    continue
+                if not isinstance(questions, (list, tuple)):
+                    questions = [questions]
+                for question in questions:
+                    if not isinstance(question, DNSQR) or not question.qname:
+                        continue
+                    query_name = (
+                        question.qname.decode("utf-8", errors="replace")
+                        if isinstance(question.qname, bytes)
+                        else str(question.qname)
+                    )
+                    query_name = query_name.rstrip(".").strip().lower()
+                    if query_name:
+                        query_counts[(source_ip, query_name)] += 1
+    except ValueError:
+        raise
+    except (OSError, EOFError, Scapy_Exception) as error:
+        raise ValueError(f"Could not read the packet capture: {error}") from error
+
+    rows = [
+        {
+            "Source IP": source_ip,
+            "DNS query": query_name,
+            "Query count": count,
+            "Review clue": dns_review_clue(query_name),
+        }
+        for (source_ip, query_name), count in query_counts.items()
+    ]
+    return pd.DataFrame(rows, columns=DNS_TRIAGE_COLUMNS).sort_values(
+        ["Query count", "DNS query"],
+        ascending=[False, True],
+        ignore_index=True,
+    )
 
 
 def numeric_feature_columns(data: pd.DataFrame, label_column: str | None = None) -> list[str]:
@@ -742,14 +843,124 @@ def render_device_safety_guide() -> None:
     )
 
 
+def render_pcap_triage() -> None:
+    st.subheader("Local PCAP triage")
+    st.write(
+        "Review DNS queries and flow destinations from an authorized PCAP/PCAPNG "
+        "capture. This analysis runs locally and does not query external threat feeds."
+    )
+    st.warning(
+        "DNS names can reveal browsing activity. The capture is inspected on this app "
+        "only; nothing is sent to another service."
+    )
+    upload = st.file_uploader(
+        "Upload PCAP or PCAPNG for local triage",
+        type=["pcap", "pcapng"],
+        key="pcap_triage_upload",
+    )
+    if upload is None:
+        st.caption(
+            "The capture limit is 250,000 packets. Encrypted DNS may hide query names."
+        )
+        return
+
+    if not st.button("Inspect capture locally", type="primary", key="run_pcap_triage"):
+        st.caption(f"Loaded {upload.name}. Nothing is sent to external services.")
+        return
+
+    try:
+        capture = upload.getvalue()
+        with st.spinner("Reading flow and DNS metadata locally..."):
+            flows = pcap_to_flows(capture)
+            dns_summary = pcap_dns_query_summary(capture)
+    except ValueError as error:
+        st.error(str(error))
+        return
+
+    flow_rows = flows.assign(
+        Packets=flows["Total Fwd Packets"] + flows["Total Backward Packets"]
+    )
+    endpoint_summary = (
+        flow_rows.groupby(
+            ["Source IP", "Destination IP", "Destination Port", "Protocol"],
+            as_index=False,
+        )
+        .agg(
+            Flow_segments=("Flow Duration", "size"),
+            Packets=("Packets", "sum"),
+        )
+        .sort_values(["Flow_segments", "Packets"], ascending=[False, False])
+    )
+
+    metric_columns = st.columns(3)
+    metric_columns[0].metric("Flow segments", f"{len(flows):,}")
+    metric_columns[1].metric("Source IPs", f"{flows['Source IP'].nunique():,}")
+    metric_columns[2].metric(
+        "DNS queries",
+        f"{int(dns_summary['Query count'].sum()):,}",
+    )
+
+    st.subheader("Observed flow destinations")
+    st.caption(
+        "Destination counts summarize flows split after 60 seconds of inactivity. "
+        "Use your router's device list to map a private source IP to a device."
+    )
+    st.dataframe(
+        endpoint_summary.head(100),
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    st.subheader("DNS query observations")
+    if dns_summary.empty:
+        st.info(
+            "No DNS query names were visible. The capture may not include DNS traffic "
+            "or may use encrypted DNS; this is not evidence that the device is clean."
+        )
+        return
+
+    clue_count = int(dns_summary["Review clue"].ne("").sum())
+    if clue_count:
+        st.warning(
+            f"{clue_count:,} source/name pair(s) have long, high-entropy DNS labels. "
+            "This is a review clue only; legitimate services can have similar names."
+        )
+    else:
+        st.info(
+            "No long, high-entropy DNS labels matched this simple heuristic. "
+            "That does not rule out botnet activity."
+        )
+    st.caption(
+        "Long, high-entropy labels can occur with domain-generation or tunneling "
+        "techniques, but this local heuristic is not a malware verdict."
+    )
+    st.dataframe(
+        dns_summary.head(200),
+        use_container_width=True,
+        hide_index=True,
+    )
+    st.download_button(
+        "Download DNS observations",
+        data=dns_summary.to_csv(index=False).encode("utf-8"),
+        file_name="pcap_dns_observations.csv",
+        mime="text/csv",
+    )
+
+
 def main() -> None:
     st.set_page_config(page_title="NetSentry", page_icon="📡", layout="wide")
     st.title("NetSentry")
     st.caption(
-        "Network flow anomaly detection, software advisories, and device safety guidance"
+        "Network flow analysis, software advisories, device safety guidance, "
+        "and local PCAP triage"
     )
-    traffic_tab, inventory_tab, safety_tab = st.tabs(
-        ["Traffic monitor", "Software inventory", "Device safety guide"]
+    traffic_tab, inventory_tab, safety_tab, pcap_tab = st.tabs(
+        [
+            "Traffic monitor",
+            "Software inventory",
+            "Device safety guide",
+            "PCAP triage",
+        ]
     )
     with traffic_tab:
         render_traffic_monitor()
@@ -757,6 +968,8 @@ def main() -> None:
         render_vulnerability_inventory()
     with safety_tab:
         render_device_safety_guide()
+    with pcap_tab:
+        render_pcap_triage()
 
 
 if __name__ == "__main__":

@@ -3,7 +3,8 @@ from io import StringIO
 import pandas as pd
 import pytest
 from scapy.layers.dot11 import Dot11, RadioTap
-from scapy.layers.inet import IP, TCP
+from scapy.layers.dns import DNS, DNSQR
+from scapy.layers.inet import IP, TCP, UDP
 from scapy.layers.l2 import Ether, LLC, SNAP
 from scapy.layers.ppp import PPP
 from scapy.utils import PcapNgWriter, PcapWriter
@@ -88,6 +89,45 @@ def test_pcap_to_flows_extracts_bidirectional_flow_features(writer_type, tmp_pat
 def test_pcap_to_flows_rejects_invalid_capture():
     with pytest.raises(ValueError, match="Could not read the packet capture"):
         app.pcap_to_flows(b"not a packet capture")
+
+
+def test_pcap_dns_query_summary_counts_queries_and_flags_review_clues(tmp_path):
+    capture_path = tmp_path / "dns-queries.pcap"
+    writer = PcapWriter(str(capture_path))
+    ethernet = Ether(src="00:00:00:00:00:01", dst="00:00:00:00:00:02")
+    normal_query = (
+        ethernet
+        / IP(src="192.0.2.10", dst="192.0.2.53")
+        / UDP(sport=53000, dport=53)
+        / DNS(rd=1, qd=DNSQR(qname="example.test"))
+    )
+    writer.write(normal_query)
+    writer.write(normal_query)
+    writer.write(
+        ethernet
+        / IP(src="192.0.2.10", dst="192.0.2.53")
+        / UDP(sport=53001, dport=53)
+        / DNS(
+            rd=1,
+            qd=DNSQR(qname="a1b2c3d4e5f6g7h8j9k0.example.test"),
+        )
+    )
+    writer.close()
+
+    summary = app.pcap_dns_query_summary(capture_path.read_bytes())
+
+    normal = summary.loc[summary["DNS query"] == "example.test"].iloc[0]
+    unusual = summary.loc[
+        summary["DNS query"] == "a1b2c3d4e5f6g7h8j9k0.example.test"
+    ].iloc[0]
+    assert normal["Query count"] == 2
+    assert normal["Review clue"] == ""
+    assert unusual["Review clue"] == "Long, high-entropy label; review"
+
+
+def test_pcap_dns_query_summary_rejects_invalid_capture():
+    with pytest.raises(ValueError, match="Could not read the packet capture"):
+        app.pcap_dns_query_summary(b"not a packet capture")
 
 
 def test_pcap_to_flows_decodes_raw_ip_link_type(tmp_path):
